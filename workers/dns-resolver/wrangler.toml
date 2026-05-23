@@ -1,0 +1,27 @@
+name = "dns-knock-resolver"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+UPSTREAM_DOH = "https://1.1.1.1/dns-query"
+
+# Secrets (set via: wrangler secret put TOKEN_SECRET)
+# TOKEN_SECRET
+
+[[kv_namespaces]]
+binding = "DNS_KV"
+id = "5605319a2b694e1aae33f88120543915"
+preview_id = "15c2365faa334c6eb8ba978030fca52f"
+
+[[r2_buckets]]
+binding = "LOG_BUCKET"
+bucket_name = "dns-knock-logs"
+
+# [route]
+# Your custom domain for DoH — configure in Cloudflare dashboard
+# pattern = "dns.yourdomain.com/*"
+# zone_name = "yourdomain.com"
+
+[build]
+command = "npm run build"

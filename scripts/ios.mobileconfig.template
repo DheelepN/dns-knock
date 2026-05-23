@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    DNS-Knock Device Onboarding — iOS / iPadOS / macOS
+    Apple Configuration Profile (.mobileconfig)
+
+    Device Key: {{DEVICE_KEY_MASKED}}
+    Label:      {{DEVICE_LABEL}}
+    Generated:  {{GENERATED_AT}}
+
+    Delivery: AirDrop, email, or serve from HTTPS URL (expires in 10 min)
+    Install:  Settings → General → VPN & Device Management → Install Profile
+-->
+<plist version="1.0">
+<dict>
+    <key>PayloadContent</key>
+    <array>
+        <dict>
+            <key>DNSProtocol</key>
+            <string>HTTPS</string>
+
+            <key>ServerURL</key>
+            <string>{{DOH_URL}}</string>
+
+            <key>ServerAddresses</key>
+            <array>
+                <string>{{DOH_SERVER_IP}}</string>
+                <string>1.1.1.1</string>
+            </array>
+
+            <!-- Leave ServerName empty to use ServerURL host -->
+            <key>ServerName</key>
+            <string>{{DOH_HOST}}</string>
+
+            <key>SupplementalMatchDomains</key>
+            <array/>
+
+            <key>PayloadDisplayName</key>
+            <string>DNS-Knock ({{DEVICE_LABEL}})</string>
+
+            <key>PayloadDescription</key>
+            <string>Authorized DNS resolver for DNS-Knock access control. Configured for device: {{DEVICE_LABEL}}.</string>
+
+            <key>PayloadIdentifier</key>
+            <string>com.dnsknock.dns.{{DEVICE_KEY_ID}}</string>
+
+            <key>PayloadType</key>
+            <string>com.apple.dnsSettings.managed</string>
+
+            <key>PayloadUUID</key>
+            <string>{{PAYLOAD_UUID}}</string>
+
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+        </dict>
+    </array>
+
+    <key>PayloadDisplayName</key>
+    <string>DNS-Knock — {{DEVICE_LABEL}}</string>
+
+    <key>PayloadDescription</key>
+    <string>Configures this device to use the DNS-Knock authorized resolver for seamless access to protected applications.</string>
+
+    <key>PayloadIdentifier</key>
+    <string>com.dnsknock.profile.{{DEVICE_KEY_ID}}</string>
+
+    <key>PayloadOrganization</key>
+    <string>DNS-Knock</string>
+
+    <key>PayloadRemovalDisallowed</key>
+    <false/>
+
+    <key>PayloadType</key>
+    <string>Configuration</string>
+
+    <key>PayloadUUID</key>
+    <string>{{PROFILE_UUID}}</string>
+
+    <key>PayloadVersion</key>
+    <integer>1</integer>
+</dict>
+</plist>

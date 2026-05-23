@@ -1,0 +1,1902 @@
+
+DNS-KNOCK
+Product Requirements Document  •  v2.0
+A DNS-Resolver-Native Authentication Primitive for Web Applications
+
+
+Field
+Value
+Document Version
+v2.0 — Full Scale with SDK Layer
+Previous Version
+v1.0 (Site Guard Pattern Only)
+Status
+Authoritative — Ready for Build
+Author
+N. Dheelep Sai Gupthaa (Vivid)
+Project Codename
+DNS-Knock
+Date
+May 2026
+Infrastructure
+Cloudflare Workers + KV + R2 + Pages
+Prior Art Status
+None found — novel pattern confirmed
+Total Est. LOC
+~5,400 (including SDK + tests)
+Build Timeline
+8–10 weeks part-time
+Cost at Scale
+$0–$5/month (Cloudflare free tier)
+Publication Target
+IEEE Access / Computers & Security / SSRN
+
+Table of Contents
+1.   Executive Summary
+2.   What Changed from v1.0 — Key Additions
+3.   Problem Statement
+4.   Prior Art Research — Full Findings
+5.   Goals & Success Metrics
+6.   Target Users & User Stories
+7.   System Architecture — Full Picture
+8.   Core Concepts & Security Model
+9.   Technical Stack
+10.   Feature Spec — Phase 1: DNS Worker Core
+11.   Feature Spec — Phase 2: Site Guard Worker
+12.   Feature Spec — Phase 3: DNS-Knock SDK
+13.   Feature Spec — Phase 4: Admin Dashboard
+14.   Feature Spec — Phase 5: Device Onboarding
+15.   Feature Spec — Phase 6: Logs & Monitoring
+16.   Data Models & KV Schema
+17.   API Specifications
+18.   SDK Behavior Modes
+19.   Error Handling & Edge Cases
+20.   Performance Requirements
+21.   Security Considerations
+22.   Deployment Strategy
+23.   Lines of Code — Full Estimate
+24.   Development Timeline
+25.   Cost Analysis
+26.   Risk Register
+27.   Research & Publication Strategy
+28.   Future Roadmap
+29.   Open Questions & Decisions
+
+1. Executive Summary
+DNS-Knock is a novel authentication primitive that uses DNS resolution as an implicit proof-of-configuration signal. When a device resolves a domain through the operator's authorized DoH resolver, the resolver writes a short-lived session token to Cloudflare KV. Web applications embed a lightweight SDK that calls a verification endpoint — if the token exists, the app grants full access; if not, it enters a restricted, degraded, or fully blocked mode. The app can be hosted anywhere: Vercel, Netlify, GitHub Pages, Railway, or Cloudflare Pages.
+
+v2.0 of this PRD extends the v1.0 Site Guard architecture (a Cloudflare Worker reverse proxy) with the DNS-Knock SDK — an embeddable JavaScript library that any web application can include to become resolver-aware. This is the fundamental shift: instead of the access control living in infrastructure the developer doesn't control, it lives inside the app itself. The app decides what to show when the resolver is unauthorized — full block, degraded mode, watermark, redirect, or anything else.
+
+Core Innovation
+DNS-Knock bridges the DNS layer and the application layer for the first time in a composable, open, free implementation. No prior art exists for this specific pattern. Every existing system (Cloudflare Gateway, AWS Route 53 Global Resolver, Palo Alto ADNSR) stops at the network layer. DNS-Knock is the first to cross into the application runtime via an SDK.
+
+The full system consists of: one DNS Worker (resolver + session writer + blocklist), one Site Guard Worker (optional reverse-proxy guard), one SDK package (npm-published, framework-agnostic), one Admin Dashboard (Next.js on Cloudflare Pages), per-platform onboarding generators, and a full observability layer (R2 logs + analytics). Total: ~5,400 LOC across ~60 files, buildable in 8–10 weeks part-time at zero hosting cost.
+
+2. What Changed from v1.0 — Key Additions
+Component
+v1.0
+v2.0
+Access control location
+Cloudflare Worker reverse proxy (infrastructure layer)
+Embedded SDK inside the app (application layer)
+App hosting requirement
+Must be behind Cloudflare proxy
+Hosted anywhere — Vercel, Netlify, Railway, GitHub Pages
+App awareness of DNS state
+None — app is completely unaware
+Full — app reads resolver proof, controls its own behavior
+Developer integration
+Wrangler config change (no code)
+One npm install + one function call
+Behavior when unauthorized
+Hard 403 from Worker
+App-defined: block, degrade, watermark, redirect, demo mode
+SDK package
+None
+npm package @vivid/dns-knock-sdk (new Phase 3)
+/verify endpoint
+None
+New endpoint on DNS Worker returning signed JWT
+Phases
+4 phases
+6 phases
+Total LOC estimate
+~3,220
+~5,400
+Publication strength
+SSRN / Zenodo
+IEEE Access / Computers & Security + SSRN
+
+IMPORTANT  The Site Guard Worker (v1.0 Phase 2) is retained in v2.0 as Phase 2 — it provides defence-in-depth for apps that CAN be deployed behind Cloudflare. The SDK (Phase 3) is the new primary pattern for apps hosted anywhere else.
+
+3. Problem Statement
+3.1 The Access Control Landscape
+Modern web access control splits into two categories: (1) identity-based systems — login forms, OAuth, SSO — that require credential management and user interaction; and (2) network-based systems — VPNs, IP allowlists, Zero Trust agents — that require heavy infrastructure, per-device software agents, or enterprise billing. Neither category is appropriate for personal projects, self-hosted tools, or small teams where the operator wants seamless device-level access control without user accounts or VPN overhead.
+
+3.2 The DNS Gap
+Every web request begins with a DNS query. DNS resolvers are configurable at the OS level on every major platform. Despite this, no system allows an application to read the DNS environment of its visitor and respond accordingly. Applications today are completely DNS-blind — they have no idea whether a visitor is using Google DNS, Cloudflare 1.1.1.1, or a private custom resolver. This blindness is the gap DNS-Knock fills.
+
+3.3 The Hosting Problem DNS-Knock Solves
+Problem
+Prior Solution
+Limitation
+DNS-Knock Solution
+Gate app to known devices
+VPN
+Agent required, costly, UX-heavy
+SDK in app, DNS config as credential
+No login but controlled access
+IP allowlist
+IPs change, hard to manage at scale
+Device key embedded in resolver URL
+App hosted anywhere (Vercel, etc.)
+Cloudflare Proxy
+Must route through Cloudflare
+SDK works on any host, any CDN
+Different UX for authorized vs not
+Not possible
+Binary: allowed or blocked
+App controls behavior — block, degrade, demo
+Revoke device access instantly
+VPN cert revoke
+Requires agent reinstall or CRL update
+KV key toggle — sub-5-second propagation
+Multi-site control from one panel
+Cloudflare Access
+$7/user/month enterprise pricing
+Dashboard manages all apps, all devices, free
+
+4. Prior Art Research — Full Findings
+4.1 Research Methodology
+Systematic search conducted May 2026 across: USPTO full-text patent database, arXiv (cs.NI, cs.CR), ACM Digital Library, IEEE Xplore, SSRN Computer Science Network, Zenodo, GitHub (code search), npm registry, and major security vendor documentation (Cloudflare, AWS, Palo Alto Networks, Verisign).
+
+4.2 Closest Existing Work
+System
+Year
+What It Does
+How It Differs from DNS-Knock
+Verisign Authenticated Resolution
+2020–21
+Theoretical: name server returns response only to authorized requesters. Never implemented.
+Concept only, DNS layer only, no app SDK, no implementation
+Cloudflare Gateway Zero Trust
+2019–present
+DoH with team tokens — gates DNS queries by identity. Closed enterprise SaaS.
+Enterprise, closed, $7/user/mo, no app SDK, gates DNS not apps
+AWS Route 53 Global Resolver
+Dec 2025
+Token-based auth for DoH/DoT — device authenticates to resolver. Network layer only.
+Authenticates device TO resolver, not resolver TO app. No SDK.
+Palo Alto ADNSR
+Jul 2025
+AI-powered DNS security resolver with DoH. Device tokens valid 6 months.
+Security/filtering product. No concept of resolver-aware apps.
+Capital One Patent 12445433
+Oct 2025
+Shared auth credentials for DNS CNAME record management changes.
+About managing DNS records, not about app access control
+ACM 2012 Resolvers Revealed
+2012
+Proposes DNS resolver as access control mechanism — theoretical only.
+Network layer only, no crossing to application runtime
+USPTO Patent 9973590
+2016
+User-identity-differentiated DNS resolution — resolver routes by user identity.
+User identity IN, not OUT. App still has no visibility.
+Pi-hole / AdGuard Home
+2014–present
+Self-hosted DNS filtering — blocklists, dashboards.
+Filtering only. No session tokens. No app awareness.
+
+4.3 The Confirmed Gap
+Prior Art Conclusion
+No system — open source, commercial, or academic — has implemented an embeddable application-layer SDK that reads DNS resolver state to determine application behavior at runtime. The DNS-Knock SDK pattern is without precedent in the public record as of May 2026.
+
+4.4 What Makes This Novel
+Direction of proof: DNS-Knock has the resolver proving itself to the app — not the device proving itself to the resolver (which is what all existing systems do).
+Application-layer crossing: DNS-Knock is the first to bridge the network layer (DNS) and the application layer (web app runtime) via a composable SDK.
+Hosting independence: the app can be on any host. Existing patterns require the host to be behind specific infrastructure.
+Behavior granularity: the app decides what to show unauthorized visitors. No existing system gives apps this control — they all produce binary allow/deny at the infrastructure level.
+Free and open: every existing production implementation is an enterprise closed product. DNS-Knock is the first free, open, self-hostable version of this concept.
+
+5. Goals & Success Metrics
+5.1 Primary Goals
+Any device without the correct resolver key must be identifiable by any DNS-Knock-enabled app.
+Any app embedding the SDK must be able to independently decide its behavior for unauthorized devices.
+The SDK must be framework-agnostic — React, Vue, Svelte, Next.js, vanilla JS all work identically.
+The app can be hosted on any platform — the SDK works from Vercel, Netlify, GitHub Pages, Railway, Cloudflare Pages.
+The entire backend runs free on Cloudflare for personal/small team use.
+Device revocation propagates in under 5 seconds across all protected apps simultaneously.
+
+5.2 Success Metrics
+Metric
+Target
+Measurement Method
+DNS Worker latency (p95)
+< 80ms globally
+Cloudflare Worker analytics
+/verify endpoint latency (p95)
+< 30ms
+Worker analytics — KV read only
+SDK bundle size (minified+gzip)
+< 3KB
+rollup build output
+SDK initialization time
+< 50ms
+Performance.now() in SDK
+False block rate (authorized)
+0%
+Integration test suite
+False admit rate (unauthorized)
+0%
+Integration test suite
+Key revocation propagation
+< 5 seconds
+Automated revoke-and-check test
+Dashboard load time (FCP)
+< 1.5s
+Cloudflare Pages analytics
+Session TTL window accuracy
+± 1 second
+KV TTL validation test
+Uptime
+99.9% (CF SLA)
+BetterUptime monitor
+
+6. Target Users & User Stories
+6.1 User Roles
+Role
+Description
+Technical Level
+Operator / Developer
+Builds apps, manages the DNS-Knock system, adds keys and sites from dashboard
+High — developer
+Authorized Device User
+Uses a device configured with the operator's DoH endpoint. Accesses apps seamlessly with no login prompt.
+Any — end user
+Unauthorized Device User
+Attempts to access a DNS-Knock-protected app without the correct resolver. Sees the operator-defined fallback experience.
+Any — general public
+App Visitor (API/Headless)
+Non-browser client hitting a protected API endpoint. SDK handles verification via HTTP header token.
+Technical — developer/bot
+
+6.2 User Stories — Operator
+Story
+Acceptance Criteria
+I want to add a new device so it can access all my apps
+Create key in dashboard → copy DoH URL → configure device → all apps immediately accessible
+I want to revoke a lost device instantly
+Click Revoke in dashboard → device blocked from all apps within 5 seconds without any code change
+I want to protect an existing React app on Vercel without migrating it
+npm install sdk → add 3 lines of code → app is DNS-Knock protected without touching Vercel settings
+I want my app to show a demo mode to unauthorized visitors, not a 403
+Set mode='degrade' in SDK init → unauthorized visitors see limited feature set automatically
+I want to add a new app to the protected ecosystem without touching DNS code
+Dashboard → Sites → Add site (informational) → add SDK to app code → done
+I want to see which domains my devices are resolving
+Dashboard → Logs → filter by device → paginated query log from R2
+
+6.3 User Stories — Device User
+Story
+Acceptance Criteria
+I configure my device once and never think about auth again
+Single onboarding script/profile → all DNS-Knock apps just work with no login prompts
+My normal internet browsing is completely unaffected
+DNS resolves all external sites normally → no filtering of non-protected domains unless operator adds blocklist rules
+If my DNS config breaks, I understand what to do
+App shows clear block page with reconfiguration instructions (not a generic 403)
+
+7. System Architecture — Full Picture
+7.1 Two Complementary Patterns
+DNS-Knock v2.0 supports two access control patterns that can be used independently or together:
+
+Pattern
+How It Works
+App Hosting
+Best For
+Pattern A: Site Guard (v1.0)
+Cloudflare Worker sits in front of app as reverse proxy. Blocks unauthorized requests before they reach app.
+Must be proxied through Cloudflare
+Static sites, internal tools already on Cloudflare Pages
+Pattern B: SDK (v2.0 new)
+App embeds npm SDK. SDK calls /verify endpoint at runtime. App controls its own behavior.
+Anywhere — Vercel, Netlify, Railway, GitHub Pages, any CDN
+React/Next.js/Vue apps on any host, APIs, SaaS tools
+Pattern A + B combined
+Worker blocks most unauthorized traffic before it hits origin. SDK provides additional app-level behavior control.
+Cloudflare-proxied
+Maximum security: infra-level + app-level enforcement
+
+7.2 Full Data Flow — Pattern B (SDK)
+DEVICE (OS DNS = https://dns.yourdomain.com/dns-query?k=DEVICE_KEY)
+    │
+    │  Step 1: Device resolves any domain (e.g., myapp.vercel.app)
+    ▼
+DNS WORKER  ─────────────────────────────────────────────────
+    ├── Validates key k=DEVICE_KEY against KV: keys:{key}
+    ├── Writes KV: session:{IP} = {key_id, ts}  TTL: 60s
+    ├── Checks domain against KV: blocklist:{domain}
+    ├── Logs to R2: logs/YYYY-MM-DD.jsonl  (async)
+    └── Forwards to 1.1.1.1 → returns real IP to device
+    │
+    │  Step 2: Browser loads app (hosted on Vercel)
+    ▼
+APP (React / Next.js / Vue / Vanilla — any framework, any host)
+    │
+    │  Step 3: SDK runs on app load
+    ▼
+DNS-KNOCK SDK  ───────────────────────────────────────────────
+    ├── GET https://dns.yourdomain.com/verify
+    │       DNS Worker checks KV: session:{IP}
+    │       ├── Found → returns { authorized: true, token: JWT }
+    │       └── Not found → returns { authorized: false }
+    │
+    ├── Authorized  → sdk.on('authorized')  → full app renders
+    └── Unauthorized → sdk.on('unauthorized') → app-defined mode:
+                           'block'    → 403 page
+                           'degrade'  → limited feature set
+                           'demo'     → read-only demo mode
+                           'redirect' → send to landing page
+                           'watermark'→ full app + visual mark
+
+7.3 Full Data Flow — Pattern A (Site Guard)
+DEVICE → Browser requests myapp.yourdomain.com
+    │
+    ▼
+SITE GUARD WORKER (intercepts at Cloudflare edge)
+    ├── Check Cookie: dns_auth present and HMAC valid? → Pass through
+    ├── No cookie: check KV: session:{IP}
+    │       ├── Found → issue signed cookie → pass through to app
+    │       └── Not found → return 403 block page (HTML)
+    ▼
+APP (Cloudflare Pages or proxied host)
+
+7.4 Component Map
+Component
+Type
+Language
+Hosts On
+Phase
+DNS Worker
+Cloudflare Worker
+TypeScript
+Cloudflare Edge (global)
+1
+Site Guard Worker
+Cloudflare Worker
+TypeScript
+Cloudflare Edge (global)
+2
+DNS-Knock SDK
+npm package
+TypeScript
+Bundled into any app
+3
+Admin Dashboard
+Next.js 14 App
+TypeScript
+Cloudflare Pages
+4
+Device Onboarding
+Scripts + templates
+PS1/Bash/XML
+Dashboard generates them
+5
+Log Pipeline
+R2 + Worker
+TypeScript
+Cloudflare R2
+6
+Analytics Dashboard
+React components
+TypeScript
+Part of dashboard
+6
+
+8. Core Concepts & Security Model
+8.1 The DNS-Knock Pattern Defined
+Pattern Definition
+DNS-Knock is a configuration-based authentication primitive. The credential is not a password or a certificate — it is a device's DNS resolver configuration. A device that sends DoH queries to dns.yourdomain.com?k=KEY is implicitly proving it has been configured to use that specific resolver. This is proof-of-configuration, not proof-of-knowledge or proof-of-possession.
+
+8.2 The /verify Endpoint as Trust Bridge
+The /verify endpoint is the bridge between the DNS layer and the application layer. The DNS Worker writes a session token to KV when it processes a query. The SDK calls /verify, which reads that token and returns a signed JWT. This JWT is the app's proof that the device used the authorized resolver. The JWT is signed with HMAC-SHA256 using a server-side secret — the app (or SDK) validates the signature. The token includes the device IP and an expiry timestamp.
+
+8.3 Defence in Depth — Full Attack Surface
+Attack Vector
+DNS Layer
+Site Guard (Pattern A)
+SDK (Pattern B)
+Verdict
+No key — wrong/no resolver
+BLOCKED — 403 on DNS query
+BLOCKED — no session in KV
+BLOCKED — /verify returns false
+FULLY BLOCKED
+Direct IP access (bypass DNS)
+N/A
+BLOCKED — no session in KV
+BLOCKED — no session in KV
+FULLY BLOCKED
+Replay /verify with stolen IP
+N/A
+N/A
+BLOCKED — JWT is short-lived (1h TTL)
+BLOCKED
+MITM /verify response
+N/A
+N/A
+BLOCKED — JWT HMAC signature fails
+BLOCKED
+Valid key, session expired, re-hit app
+PASSES
+BLOCKED — cookie expired
+BLOCKED — /verify returns false
+BLOCKED (re-resolve to re-auth)
+Valid key, active session, cookie present
+PASSES
+PASSES — cookie valid
+PASSES — JWT valid
+ADMITTED
+Key revoked, active 24h cookie (Pattern A)
+BLOCKED
+PASSES until cookie expires (24h gap)
+BLOCKED — /verify returns false
+SDK is safer on revoke
+JS tampering (disable SDK check)
+N/A
+N/A
+Server-side API routes can re-validate
+Mitigated with server-side verify
+Shared NAT (multiple devices same IP)
+All PASS
+All can use one session
+All can use one session (60s window)
+Acceptable for home use
+
+8.4 JWT Token Structure
+Header:  { alg: HS256, typ: JWT }
+Payload: {
+  ip:      '103.x.x.x',          // client IP at verify time
+  key_id:  'abc1',               // first 8 chars of device key
+  iat:     1746300000,            // issued at (unix ms)
+  exp:     1746303600,            // expires (1 hour default)
+  iss:     'dns-knock'            // issuer
+}
+Signature: HMAC-SHA256(base64(header)+'.'+base64(payload), TOKEN_SECRET)
+
+8.5 SDK Security Properties
+The SDK never exposes the device key — it only calls /verify with no credentials. The session in KV is the implicit credential.
+The JWT is validated client-side (signature check). Tampered JWTs are rejected before reaching any app logic.
+For server-rendered apps (Next.js), the JWT can be re-validated server-side in middleware — providing a second layer that JS tampering cannot bypass.
+The SDK uses sessionStorage for JWT caching — clears on tab close. Apps can configure cache duration or disable caching.
+
+9. Technical Stack
+Layer
+Technology
+Version
+Rationale
+Cost
+DNS Worker
+Cloudflare Workers (TypeScript)
+ES2022
+0ms cold start, global edge, UDP/TCP DNS support via DoH
+Free (100k req/day)
+Site Guard Worker
+Cloudflare Workers (TypeScript)
+ES2022
+Intercepts HTTP before origin — zero latency overhead
+Shared with DNS Worker limit
+Session + Key Store
+Cloudflare KV
+—
+Edge-replicated, <5ms reads, automatic TTL expiry
+Free (1GB, 100k reads/day)
+Log Storage
+Cloudflare R2
+—
+S3-compatible, JSONL append, 10GB free
+Free (10GB)
+Dashboard Host
+Cloudflare Pages
+—
+Git-deploy, free, same ecosystem, no CORS config needed
+Free
+Dashboard Framework
+Next.js 14 (App Router)
+14.x
+API routes + SSR + React in one repo
+Free
+Dashboard Styling
+Tailwind CSS
+3.x
+Utility-first, zero runtime, matches existing brand stack
+Free
+SDK Language
+TypeScript
+5.x
+Type safety, tree-shakeable, ESM + CJS dual build
+Free
+SDK Build
+Rollup
+4.x
+Minimal bundle output, <3KB gzip
+Free
+SDK Distribution
+npm (registry.npmjs.org)
+—
+Standard JS ecosystem, one-command install
+Free
+Charts
+Recharts
+2.x
+React-native, lightweight, sufficient for analytics
+Free
+CI/CD
+GitHub Actions + Wrangler
+Latest
+Auto-deploy both workers + pages on git push
+Free
+
+10. Feature Spec — Phase 1: DNS Worker Core
+10.1 Endpoints
+Route
+Method
+Purpose
+/dns-query
+GET
+Standard DoH GET request (?dns=BASE64URL, ?k=KEY)
+/dns-query
+POST
+Standard DoH POST request (binary body, ?k=KEY)
+/verify
+GET
+NEW in v2.0 — SDK calls this to get authorization token
+/health
+GET
+Health check — returns {status, ts, version}
+
+10.2 /dns-query — Full Logic
+Extract ?k= parameter. If missing → 403 {error: 'missing_key'}.
+KV GET keys:{k}. If null → 403 {error: 'invalid_key'}.
+Parse KV value. If active === false → 403 {error: 'key_revoked'}.
+Read CF-Connecting-IP header.
+Write session to KV: key=session:{IP}, value=JSON({ip,key_id,ts,ua}), TTL=60s. Use ctx.waitUntil (non-blocking).
+Parse DNS wire format → extract QNAME (queried domain).
+Normalize QNAME to lowercase. Check KV: blocklist:{domain}. Check parent domains iteratively.
+If blocked → return NXDOMAIN wire format response (RCODE=3).
+If allowed → POST to https://1.1.1.1/dns-query with same body.
+Log query to R2 asynchronously: ctx.waitUntil(appendLog(env, logEntry)).
+Return upstream response verbatim to client.
+
+10.3 /verify — The SDK Bridge Endpoint (NEW)
+Read CF-Connecting-IP header.
+Set CORS headers: Access-Control-Allow-Origin: * (all app origins can call this).
+KV GET session:{IP}.
+If null → return 200 {authorized: false, reason: 'no_session'}.
+Parse session JSON. Validate session.ip === CF-Connecting-IP.
+Build JWT payload: {ip, key_id, iat, exp: iat+3600, iss: 'dns-knock'}.
+Sign JWT using HMAC-SHA256 with env.TOKEN_SECRET.
+Return 200 {authorized: true, token: signedJWT, expires_in: 3600}.
+NOTE  /verify never returns non-200. Even auth failures return 200 with authorized:false — this prevents error-based fingerprinting of the endpoint.
+
+10.4 NXDOMAIN Wire Format
+// 12-byte DNS response header: QID (2) + flags (2) + counts (8)
+// Flags: QR=1, AA=0, TC=0, RD=1, RA=1, RCODE=3 (NXDOMAIN)
+// ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
+// QID copied from request bytes [0-1]
+
+10.5 R2 Log Entry Structure
+{ "ts": "2026-05-03T14:22:11Z",
+  "ip_hash": "a3f9c2...",   // SHA-256 of IP — never log raw IPs
+  "key_id": "abc1xxxx",     // first 8 chars of key
+  "domain": "google.com",
+  "qtype": "A",
+  "action": "ALLOWED",      // ALLOWED | BLOCKED | KEY_INVALID | NXDOMAIN
+  "latency_ms": 12,
+  "upstream": "1.1.1.1" }
+
+11. Feature Spec — Phase 2: Site Guard Worker
+11.1 What It Is
+The Site Guard Worker is a Cloudflare Worker attached to a protected domain's Worker Route. It intercepts every HTTP request before reaching the origin. It is Pattern A — the infrastructure-layer enforcement. It is optional if the developer uses the SDK instead, but provides stronger guarantees for apps that CAN be proxied through Cloudflare.
+
+11.2 Request Processing Flow
+Intercept incoming request to protected domain.
+Check Cookie header for dns_auth cookie.
+If present: decode base64 → extract {ip, ts, hmac}. Validate HMAC-SHA256(ip+ts, COOKIE_SECRET) matches stored hmac. Validate token IP === CF-Connecting-IP. Validate age < cookie TTL (86400s). If all pass → call fetch(request) and return origin response.
+If no valid cookie: KV GET session:{CF-Connecting-IP}.
+If KV null → return 403 block page HTML.
+If KV found: validate session.ip matches. Generate HMAC cookie token. Fetch origin. Clone response. Append Set-Cookie. Return modified response.
+
+11.3 Block Page Spec
+Status: 403. Content-Type: text/html. Full standalone HTML — no external dependencies.
+Content: project name, clean explanation that access requires the operator's DNS resolver, DoH endpoint URL format (without key), contact note.
+Design: dark theme (#0a0a14 background, #00b4d8 accent, IBM Plex Mono font loaded from Google Fonts).
+No error codes, no stack traces, no technical details that help an attacker.
+
+11.4 Cookie Spec
+Set-Cookie: dns_auth={base64(ip+':'+ts+':'+hmac)}
+  Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400
+
+12. Feature Spec — Phase 3: DNS-Knock SDK
+12.1 Package Identity
+Field
+Value
+Package name
+@vivid/dns-knock-sdk  (or @dnsknock/sdk)
+Registry
+npmjs.org
+Language
+TypeScript — ships ESM + CJS + type declarations
+Bundle size
+Target < 3KB minified + gzip
+Dependencies
+Zero runtime dependencies
+Browser support
+All modern browsers + Node.js 18+ (for server-side verify)
+License
+MIT (open source) with commercial SDK variant planned (see roadmap)
+
+12.2 Installation
+npm install @vivid/dns-knock-sdk
+
+12.3 SDK API — Full Specification
+12.3.1 DNSKnock class
+import { DNSKnock } from '@vivid/dns-knock-sdk';
+
+const dns = new DNSKnock({
+  verifyUrl:    'https://dns.yourdomain.com/verify',  // required
+  mode:         'block',       // block|degrade|demo|redirect|watermark|custom
+  redirectUrl:  '/blocked',    // used when mode='redirect'
+  cacheFor:     3600,          // seconds to cache JWT in sessionStorage
+  onAuthorized:    () => {},   // callback when authorized
+  onUnauthorized:  () => {},   // callback when unauthorized
+  onError:         () => {},   // callback on network error
+  debug:        false,         // log SDK activity to console
+});
+
+await dns.check();             // run the verification
+dns.isAuthorized();            // boolean — current auth state
+dns.getToken();                // string | null — current JWT if authorized
+
+12.3.2 React Hook
+import { useDNSKnock } from '@vivid/dns-knock-sdk/react';
+
+function App() {
+  const { authorized, loading, token } = useDNSKnock({
+    verifyUrl: 'https://dns.yourdomain.com/verify',
+    mode: 'degrade'
+  });
+
+  if (loading) return <Spinner />;
+  return authorized ? <FullApp /> : <LimitedApp />;
+}
+
+12.3.3 Next.js Middleware (Server-Side)
+// middleware.js — server-side verify, JS-tamper-proof
+import { verifyDNSKnock } from '@vivid/dns-knock-sdk/server';
+
+export async function middleware(request) {
+  const ip = request.headers.get('x-forwarded-for');
+  const { authorized } = await verifyDNSKnock({
+    verifyUrl: 'https://dns.yourdomain.com/verify',
+    ip                   // server passes IP directly
+  });
+  if (!authorized) return NextResponse.redirect('/blocked');
+}
+
+12.3.4 Vanilla JS
+import { checkDNSKnock } from '@vivid/dns-knock-sdk';
+
+const { authorized, token } = await checkDNSKnock({
+  verifyUrl: 'https://dns.yourdomain.com/verify'
+});
+if (!authorized) document.body.innerHTML = blockedHTML;
+
+12.4 SDK Internal Flow
+On init: check sessionStorage for cached JWT. If present and not expired → return authorized immediately (no network call).
+If no cache: fetch GET {verifyUrl} with credentials: 'omit', cache: 'no-store'.
+On network error (DNS not configured, endpoint unreachable): call onError. Default: treat as unauthorized.
+Parse response JSON. If authorized: false → call onUnauthorized → apply mode.
+If authorized: true and token present: validate JWT signature locally (HMAC-SHA256). If invalid → treat as unauthorized.
+If JWT valid: store in sessionStorage with expiry. Call onAuthorized. Return {authorized: true, token}.
+
+12.5 SDK Build Output
+File
+Format
+Usage
+dist/index.esm.js
+ES Module
+import { DNSKnock } from '...'  — bundlers, Vite, Next.js
+dist/index.cjs.js
+CommonJS
+require('@vivid/dns-knock-sdk') — Node.js, Jest
+dist/react/index.esm.js
+ES Module
+React hook — tree-shaken separately
+dist/server/index.cjs.js
+CommonJS
+Node.js server-side verify — Next.js middleware
+dist/index.d.ts
+TypeScript
+Full type declarations for all exports
+
+13. Feature Spec — Phase 4: Admin Dashboard
+13.1 Stack
+Next.js 14 (App Router) deployed on Cloudflare Pages. Protected by Cloudflare Access (Zero Trust, free up to 50 users) or a static bearer token in Authorization header. All /api/* routes require admin auth.
+
+13.2 Pages
+Route
+Page
+Key Features
+/
+Home
+Stats cards: total keys, active sites, queries today, block rate, top blocked domain
+/keys
+Key Manager
+List keys (masked), create, revoke, download onboarding config per platform
+/keys/new
+New Key
+Generate 32-char key, set label/notes, copy DoH endpoint URL, QR code
+/sites
+Site Manager
+Add/remove protected sites, toggle enforcement, show SDK install snippet
+/rules
+Blocklist
+Add/remove domains, bulk import from URL, search, export as text file
+/logs
+Query Logs
+Paginated table, filter by date/device/action/domain, CSV export
+/analytics
+Analytics
+6 charts: queries over time, block vs allow, top blocked, top devices, qtype distribution, block rate gauge
+/devices
+Onboarding
+Select platform + key → download config script/profile
+/sdk
+SDK Guide
+Copy-paste install snippets for React, Next.js, Vue, Vanilla. Live mode selector.
+/settings
+Settings
+Cookie secret rotation, session TTL, cookie TTL, upstream DNS, token secret rotation
+
+13.3 Key Manager — Detailed Spec
+Key list columns: Label, Key (masked: first 4 + *** + last 4), Created, Last Used, Status badge (Active/Revoked).
+Create: auto-generate 32-char crypto-random key. Operator sets label + optional notes. On save → KV PUT keys:{key} = {label, created_at, active:true, last_used:null}.
+Copy endpoint: one-click copies full DoH URL with key embedded.
+Revoke: sets active:false in KV. Shows confirmation dialog with device label. Cannot be undone from UI.
+Delete: only allowed on revoked keys. Removes KV entry entirely.
+Per-key: download onboarding config (links to /devices with key pre-selected).
+
+13.4 SDK Guide Page — Special Feature
+The /sdk page is a developer-focused page that generates copy-paste install code for each framework. When the operator selects a framework and a device key, the page renders a complete, working code snippet with the correct verifyUrl already embedded. This is the primary onboarding flow for app developers (who may be the operator themselves).
+
+13.5 API Routes
+Route
+Method
+Description
+/api/keys
+GET
+List all keys (prefix scan KV keys:)
+/api/keys
+POST
+Create key → KV write
+/api/keys/[id]
+PATCH
+Update label/notes
+/api/keys/[id]
+DELETE
+Revoke key (active:false)
+/api/sites
+GET
+List protected sites
+/api/sites
+POST
+Add site
+/api/sites/[domain]
+DELETE
+Remove site
+/api/rules
+GET
+Paginated blocklist
+/api/rules
+POST
+Add single rule
+/api/rules
+DELETE
+Bulk delete rules
+/api/rules/import
+POST
+Import from URL or file
+/api/logs
+GET
+R2 log reader with cursor pagination
+/api/logs/export
+GET
+Download filtered logs as CSV
+/api/stats
+GET
+Aggregated stats for home page
+/api/settings
+GET
+Read current config values from KV
+/api/settings
+PATCH
+Update config values in KV
+
+14. Feature Spec — Phase 5: Device Onboarding
+14.1 Supported Platforms
+Platform
+Method
+File Type
+Complexity
+Notes
+Windows 10/11
+PowerShell — netsh + registry DoH registration
+.ps1
+Medium
+Requires Admin. Sets DoH for all adapters.
+macOS 12+
+Bash — networksetup CLI
+.sh
+Low
+One command per network interface.
+iOS 14+
+Apple .mobileconfig profile
+.mobileconfig
+High
+XML plist. Can be signed. AirDrop or email delivery.
+Android 9+ (DoT)
+Private DNS hostname setting
+Text + QR
+Low
+Private DNS only supports DoT, not DoH.
+Linux (systemd)
+Bash — edits /etc/systemd/resolved.conf
+.sh
+Low
+Requires sudo. Works on Ubuntu/Debian/Fedora.
+Firefox (all OS)
+about:config DoH override
+Instructions
+Very Low
+Per-browser, overrides OS DNS.
+Chrome (all OS)
+Secure DNS setting or enterprise policy JSON
+.json / guide
+Low
+Per-browser setting or managed via policy.
+
+14.2 iOS .mobileconfig Spec
+The .mobileconfig is an Apple Configuration Profile (XML plist). The dashboard generates it dynamically per key. Required fields: PayloadType = com.apple.dnsSettings.managed, DNSProtocol = HTTPS, ServerURL = https://dns.yourdomain.com/dns-query?k={KEY}, PayloadDisplayName = DNS-Knock ({label}), PayloadIdentifier = com.dnsknock.{key_id}, PayloadUUID = randomly generated UUID per profile, PayloadVersion = 1.
+
+14.3 Windows PowerShell Spec
+Script flow: (1) Check running as Administrator — exit with instructions if not. (2) Register DoH server: netsh dns add dohserver dohserveraddress=dns.yourdomain.com dohtemplate=https://dns.yourdomain.com/dns-query?k={KEY}. (3) Enumerate all network adapters. (4) Set DNS server for each adapter to point to Cloudflare proxy IPs. (5) Run test query and report success or failure. (6) Output DoH URL for verification.
+
+14.4 QR Code Generation
+For mobile platforms (Android Private DNS, iOS manual), the dashboard generates a QR code containing the DoT hostname or DoH URL. QR generated client-side using qrcode.js (no server round-trip). Operator can screenshot or display this on screen for user to scan.
+
+15. Feature Spec — Phase 6: Logs & Monitoring
+15.1 R2 Log Pipeline
+Format: JSONL — one JSON object per line. One R2 object per calendar day: logs/YYYY-MM-DD.jsonl.
+Written by DNS Worker via ctx.waitUntil — never blocks DNS response.
+R2 object lifecycle policy: auto-delete after 30 days (configurable in settings).
+IP stored as SHA-256 hash — raw IPs never written to disk.
+
+15.2 Log Viewer
+Paginated table: 100 rows per page, cursor-based pagination via R2 object range reads.
+Columns: Timestamp, Device (label from key_id lookup), Domain, Query Type, Action (color-coded badge), Latency.
+Filters: date range picker, device key selector, action filter (All/Allowed/Blocked/Invalid), domain text search.
+CSV export: downloads all rows matching current filter as .csv file.
+Live tail: optional WebSocket or polling mode to watch queries in real time.
+
+15.3 Analytics Charts
+Chart
+Type
+X-Axis
+Y-Axis
+Period
+Queries over time
+Line chart
+Hour of day
+Query count
+Last 7 days
+Blocked vs Allowed
+Stacked area
+Day
+Query count
+Last 30 days
+Top blocked domains
+Horizontal bar
+Domain
+Block count
+Last 7 days
+Top active devices
+Horizontal bar
+Device label
+Query count
+Last 7 days
+Block rate gauge
+Donut / gauge
+—
+% blocked
+Today
+Query type distribution
+Pie chart
+—
+% of queries
+Last 7 days
+
+15.4 Alerting
+Cloudflare Email Routing: alert when block rate > 80% (potential attack or misconfiguration).
+Key abuse alert: if a single key exceeds 10x its 7-day average queries in 1 hour.
+Uptime: BetterUptime free tier polls /health every 5 minutes — alerts operator email on downtime.
+
+16. Data Models & KV Schema
+16.1 KV Namespace: DNS_KV — Key Prefix Map
+Prefix
+Key Format
+Value Type
+TTL
+Purpose
+keys:
+keys:{32-char-key}
+JSON
+None
+Device key record
+session:
+session:{client-ip}
+JSON
+60s
+Post-DNS-query auth session
+blocklist:
+blocklist:{domain}
+String
+None
+Blocked domain entry
+sites:
+sites:{domain}
+JSON
+None
+Protected site record
+config:
+config:{setting-name}
+String
+None
+Runtime config values
+audit:
+audit:{iso-timestamp}
+JSON
+30d
+Key create/revoke audit log
+
+16.2 Device Key Record
+keys:{32charkey} → {
+  "label":      "MacBook Pro - Vivid",
+  "notes":      "Primary work device",
+  "created_at": "2026-05-01T10:00:00Z",
+  "active":     true,
+  "last_used":  "2026-05-03T14:22:11Z",
+  "query_count": 1247
+}
+
+16.3 Session Record
+session:{ip} → {
+  "ip":        "103.x.x.x",
+  "key_id":    "abc1xxxx",
+  "timestamp": 1746300000000,
+  "ua":        "Mozilla/5.0 ..."
+}  // TTL: 60 seconds — auto-expires
+
+16.4 Protected Site Record
+sites:{domain} → {
+  "domain":        "myapp.yourdomain.com",
+  "guard_enabled": true,
+  "created_at":    "2026-05-01T10:00:00Z",
+  "notes":         "Internal project dashboard",
+  "pattern":       "A"   // A = Site Guard, B = SDK, AB = Both
+}
+
+16.5 Config Keys
+config:session_ttl     → '60'
+config:cookie_ttl      → '86400'
+config:jwt_ttl         → '3600'
+config:upstream_dns    → 'https://1.1.1.1/dns-query'
+config:log_retention   → '30'   // days
+
+16.6 R2 Bucket: dns-knock-logs
+dns-knock-logs/
+  logs/
+    2026-05-01.jsonl   ← append-only, JSONL format
+    2026-05-02.jsonl
+    ...
+
+17. API Specifications
+17.1 DNS Worker Public API
+Endpoint
+Method
+Params
+Response
+/dns-query
+GET
+?k=KEY, ?dns=BASE64
+DNS wire format (200) or 403 JSON
+/dns-query
+POST
+?k=KEY, body=DNS wire format
+DNS wire format (200) or 403 JSON
+/verify
+GET
+No params — IP read from CF header
+{authorized:bool, token?:string, reason?:string}
+/health
+GET
+None
+{status:'ok', version:'2.0', ts:ISO8601}
+
+17.2 /verify Response Schemas
+Authorized
+{
+  "authorized": true,
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "expires_in": 3600
+}
+
+Unauthorized
+{
+  "authorized": false,
+  "reason": "no_session"   // no_session | session_ip_mismatch | internal_error
+}
+
+17.3 SDK /verify Call Details
+GET https://dns.yourdomain.com/verify
+Headers:
+  Accept: application/json
+  X-DNS-Knock-Version: 2.0
+
+CORS Headers returned by Worker:
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET
+  Cache-Control: no-store, no-cache
+
+17.4 JWT Validation in SDK
+// SDK validates token locally before trusting it
+function validateJWT(token, secret) {
+  const [header, payload, sig] = token.split('.');
+  const expected = HMAC_SHA256(header + '.' + payload, secret);
+  if (expected !== sig) return null;
+  const data = JSON.parse(atob(payload));
+  if (Date.now() > data.exp * 1000) return null; // expired
+  return data;
+}
+NOTE  For public apps, the TOKEN_SECRET is not exposed to the client. JWT validation in the browser uses the public portion of the payload only to check expiry. Full signature validation happens server-side in Next.js middleware mode.
+
+18. SDK Behavior Modes
+The SDK mode parameter controls what the app does when a visitor is not authorized. This is the most developer-friendly feature of the SDK — the operator decides the UX, not the infrastructure.
+
+Mode
+What Happens
+Use Case
+Implementation
+block
+App renders a full-page access denied screen. No content visible.
+Strictly private tools, internal dashboards
+onUnauthorized callback replaces root element with block page HTML
+degrade
+App renders but with key features removed or locked.
+Freemium-style: public can see limited version
+onUnauthorized callback sets a global flag; components check flag to hide premium features
+demo
+App renders in a sandboxed read-only state. No mutations allowed.
+Portfolio demos, client previews
+All write operations are intercepted and no-op'd when unauthorized
+redirect
+Unauthorized visitors are sent to a different URL.
+Marketing sites, landing pages
+onUnauthorized callback calls window.location.href = redirectUrl
+watermark
+Full app renders but with a visible overlay marking it as restricted.
+Branded demos, proof of concept sharing
+onUnauthorized callback injects a fixed-position watermark overlay
+custom
+Developer provides their own callback with full control.
+Any bespoke behavior not covered above
+onUnauthorized is called with {authorized, reason} — developer writes logic
+
+18.1 Mode Config Examples
+React — Degrade Mode
+const { authorized } = useDNSKnock({ mode: 'degrade', verifyUrl });
+
+// In components:
+{authorized ? <ExportButton /> : <UpgradePrompt />}
+
+Next.js — Hard Block via Server Middleware
+// middleware.js — server side, cannot be bypassed by JS
+const { authorized } = await verifyDNSKnock({ verifyUrl, ip });
+if (!authorized) return NextResponse.rewrite('/access-denied');
+
+Vanilla — Redirect Mode
+const { authorized } = await checkDNSKnock({ mode: 'redirect',
+  verifyUrl, redirectUrl: 'https://landing.yourdomain.com' });
+
+19. Error Handling & Edge Cases
+Scenario
+DNS Layer Response
+SDK / HTTP Response
+User Experience
+Missing ?k in DoH request
+403 {error:'missing_key'}
+N/A
+DNS fails silently — device can't resolve domains
+Invalid key
+403 {error:'invalid_key'}
+N/A
+DNS fails — site unreachable
+Revoked key
+403 {error:'key_revoked'}
+/verify returns {authorized:false}
+DNS fails + SDK blocks
+Session expired before HTTP
+N/A (already resolved)
+{authorized:false, reason:'no_session'}
+SDK mode activated (block/degrade/etc)
+Upstream 1.1.1.1 unavailable
+Fall back to 8.8.8.8 then SERVFAIL
+N/A
+Brief DNS failure — transparent retry
+KV write failure (session)
+Log error, proceed without write
+{authorized:false}
+User may hit SDK restriction — acceptable fail mode
+R2 write failure (logs)
+Log to console, DNS proceeds normally
+N/A
+Silent log loss — DNS unaffected
+/verify network error in SDK
+N/A
+onError callback, treated as unauthorized
+SDK applies mode — configurable (fail-open or fail-closed)
+JWT tampered / HMAC invalid
+N/A
+SDK rejects token, treats as unauthorized
+SDK mode activated
+IP changes between DNS and app load
+N/A
+{authorized:false, reason:'session_ip_mismatch'}
+Rare — user must re-resolve (refresh)
+Browser blocks third-party fetch (/verify)
+N/A
+CORS headers allow all origins. Fetch succeeds.
+Transparent
+JS disabled in browser
+N/A
+SDK cannot run
+Recommend server-side middleware for this case
+KV quota exceeded
+Worker returns 500
+SDK catches error → onError
+Alert operator — clean old sessions
+
+20. Performance Requirements
+Requirement
+Target
+How Achieved
+DNS Worker cold start
+0ms (Workers never cold start)
+Cloudflare Workers run on V8 isolates — no cold start
+DNS query latency (p95)
+< 80ms end-to-end
+KV read ~5ms + upstream ~30ms + parsing ~5ms
+/verify latency (p95)
+< 30ms
+Single KV read + JWT sign — no upstream
+SDK check() call duration
+< 50ms (cache hit < 1ms)
+Cached in sessionStorage after first call
+SDK bundle load impact
+< 3KB gzip — < 10ms parse
+Zero deps, Rollup tree-shaking, minification
+Site Guard overhead
+< 10ms added to each request
+Single KV read per request — no upstream on cache hit
+KV read latency
+< 5ms (edge-local)
+CF KV is replicated to edge PoP serving the request
+Session write (async)
+Non-blocking
+ctx.waitUntil — not in response critical path
+R2 log append (async)
+Non-blocking
+ctx.waitUntil — not in response critical path
+Dashboard FCP
+< 1.5s
+Static pages on CF CDN, API routes are edge functions
+Key revocation propagation
+< 5 seconds
+KV replication time to all edge nodes
+
+21. Security Considerations
+21.1 Key Security
+Keys are 192-bit (32-char base62) cryptographically random strings. Brute force infeasible.
+Keys transmitted only over HTTPS (DoH runs on port 443). Never in plain DNS.
+Keys stored in KV — not in source code, environment variables, or logs.
+Keys logged as first 8 chars only (key_id). Full key never written to any log.
+DoH URL with key should be treated as a password. Dashboard shows warning when generating onboarding configs.
+
+21.2 JWT Security
+Signed with HMAC-SHA256 using env.TOKEN_SECRET — a 256-bit random secret stored as Worker env var.
+JWT includes IP binding (ip field) — token from different IP is invalid.
+JWT TTL: 1 hour (configurable). Short enough to limit replay window.
+For Next.js server-side verify, full HMAC validation happens in Node.js — browser-side JS cannot tamper with the check.
+
+21.3 Cookie Security (Pattern A)
+HMAC-SHA256 signed with COOKIE_SECRET. Tampered cookies fail signature check.
+IP-bound: signed with CF-Connecting-IP. Stolen cookie from different IP rejected.
+Flags: HttpOnly (no XSS access), Secure (HTTPS only), SameSite=Strict (no CSRF).
+TTL: 24 hours.
+
+21.4 Revocation Timing Gaps
+Scenario
+Pattern A Gap
+Pattern B Gap
+Mitigation
+Key revoked, active 24h cookie
+Up to 24h gap before cookie expires
+< 1h gap (JWT TTL)
+Use Pattern B (SDK) for tighter revocation
+Key revoked, active JWT
+N/A (no JWT in Pattern A)
+Up to 1h gap
+Reduce JWT TTL in Settings for high-security deployments
+Session window (60s) abuse
+Attacker needs exact IP in 60s
+Same — /verify requires session
+60s window is short; acceptable risk
+
+21.5 SDK Fail Modes
+Default fail mode: unauthorized (fail-closed). If /verify is unreachable, SDK treats as unauthorized and applies mode.
+Operators can configure failOpen: true for apps where availability is more important than security.
+For server-side Next.js middleware: fetch error → always deny (no fail-open option at server level).
+
+21.6 Admin Dashboard Security
+Protected by Cloudflare Access (Zero Trust) — free for up to 50 users.
+All /api/* routes validate Authorization: Bearer {ADMIN_TOKEN} header.
+Dashboard never shows full key strings. Masked display with show-on-click (clipboard only).
+All key creation and revocation events written to KV audit: log with timestamp.
+
+22. Deployment Strategy
+22.1 Repository Structure
+dns-knock/
+├── workers/
+│   ├── dns-resolver/       # Phase 1
+│   │   ├── src/
+│   │   │   ├── index.ts    # Main handler
+│   │   │   ├── verify.ts   # /verify endpoint
+│   │   │   ├── blocklist.ts
+│   │   │   ├── logger.ts   # R2 async logger
+│   │   │   └── jwt.ts      # JWT sign/verify
+│   │   └── wrangler.toml
+│   └── site-guard/         # Phase 2
+│       ├── src/index.ts
+│       └── wrangler.toml
+├── sdk/                    # Phase 3
+│   ├── src/
+│   │   ├── index.ts        # Core DNSKnock class
+│   │   ├── react.ts        # useDNSKnock hook
+│   │   ├── server.ts       # Node.js server verify
+│   │   └── types.ts
+│   ├── rollup.config.js
+│   └── package.json
+├── dashboard/              # Phase 4
+│   ├── app/
+│   │   ├── page.tsx        # Home
+│   │   ├── keys/
+│   │   ├── sites/
+│   │   ├── rules/
+│   │   ├── logs/
+│   │   ├── analytics/
+│   │   ├── devices/
+│   │   ├── sdk/
+│   │   ├── settings/
+│   │   └── api/
+│   └── package.json
+├── scripts/                # Phase 5
+│   ├── windows.ps1.template
+│   ├── macos.sh.template
+│   ├── linux.sh.template
+│   └── ios.mobileconfig.template
+└── .github/workflows/
+    ├── deploy-workers.yml
+    ├── deploy-dashboard.yml
+    └── publish-sdk.yml     # npm publish on tag
+
+22.2 Environment Variables
+Variable
+Worker / App
+Description
+TOKEN_SECRET
+DNS Worker
+256-bit random secret for JWT signing. Never expose to client.
+COOKIE_SECRET
+Site Guard
+256-bit random secret for cookie HMAC signing.
+DNS_KV_NAMESPACE_ID
+Both Workers + Dashboard
+Cloudflare KV namespace ID (shared).
+R2_BUCKET_NAME
+DNS Worker + Dashboard
+Cloudflare R2 bucket name.
+CF_API_TOKEN
+Dashboard API
+CF API token with KV + R2 read/write permissions.
+CF_ACCOUNT_ID
+Dashboard + Workers
+Cloudflare account ID.
+ADMIN_TOKEN
+Dashboard API
+Static bearer token for admin API auth.
+UPSTREAM_DOH
+DNS Worker
+Default: https://1.1.1.1/dns-query
+
+22.3 First Deploy Checklist
+Create Cloudflare account (free). Add custom domain.
+Create KV namespace: wrangler kv:namespace create DNS_KV — note the namespace ID.
+Create R2 bucket: wrangler r2 bucket create dns-knock-logs.
+Set Worker secrets: wrangler secret put TOKEN_SECRET, wrangler secret put COOKIE_SECRET.
+Deploy DNS Worker: cd workers/dns-resolver && wrangler deploy.
+Configure custom domain for DNS Worker: dns.yourdomain.com.
+Deploy Site Guard Worker: cd workers/site-guard && wrangler deploy.
+Deploy dashboard: cd dashboard && git push → Cloudflare Pages auto-deploys.
+Set dashboard env vars in Cloudflare Pages settings.
+Protect dashboard with Cloudflare Access: Zero Trust → Applications → Add application.
+Create first device key from dashboard. Configure test device.
+Verify: unconfigured device → SDK returns unauthorized. Configured device → authorized.
+Publish SDK: cd sdk && npm publish --access public.
+
+23. Lines of Code — Full Estimate
+Phase
+Component
+Files
+Production LOC
+Test LOC
+Phase 1
+DNS Worker — key validation, session write, blocklist, upstream, /verify, R2 logging
+5
+~280
+~120
+Phase 1
+Worker config, wrangler.toml, KV schema docs
+3
+~60
+—
+Phase 1 Total
+
+8
+~340
+~120
+Phase 2
+Site Guard Worker — cookie, session check, HMAC, block page
+3
+~180
+~80
+Phase 2
+Site Guard wrangler config
+1
+~30
+—
+Phase 2 Total
+
+4
+~210
+~80
+Phase 3
+SDK core — DNSKnock class, check(), JWT validation, cache
+2
+~220
+~180
+Phase 3
+React hook — useDNSKnock
+1
+~80
+~60
+Phase 3
+Server module — verifyDNSKnock (Node.js)
+1
+~60
+~40
+Phase 3
+Types, rollup config, package.json
+3
+~80
+—
+Phase 3 Total
+
+7
+~440
+~280
+Phase 4
+Next.js scaffold + layout + design system + auth middleware
+10
+~650
+~100
+Phase 4
+Key Manager pages + API routes
+4
+~380
+~80
+Phase 4
+Site Manager pages + API routes
+3
+~220
+~60
+Phase 4
+Blocklist Manager + import + API routes
+3
+~280
+~60
+Phase 4
+Dashboard Home + stats API
+2
+~180
+~40
+Phase 4
+SDK Guide page
+1
+~120
+—
+Phase 4
+Settings page + API route
+2
+~140
+~40
+Phase 4 Total
+
+25
+~1,970
+~380
+Phase 5
+iOS .mobileconfig generator
+1
+~80
+—
+Phase 5
+Windows PS1 script generator
+1
+~110
+—
+Phase 5
+macOS / Linux bash generators
+2
+~100
+—
+Phase 5
+Onboarding UI + QR code page
+2
+~200
+—
+Phase 5 Total
+
+6
+~490
+—
+Phase 6
+R2 log pipeline (in DNS Worker)
+1
+~80
+~30
+Phase 6
+Log viewer UI + CSV export
+2
+~320
+~60
+Phase 6
+Analytics charts (6 components)
+3
+~360
+~60
+Phase 6
+Log API route
+1
+~120
+~30
+Phase 6 Total
+
+7
+~880
+~180
+GRAND TOTAL
+~57 files
+~57
+~4,330
+~1,040
+
+NOTE  Grand total: ~4,330 production LOC + ~1,040 test LOC = ~5,370 total. This is a small-to-medium solo project. For reference: AdGuard Home is ~80,000 LOC, Cloudflare Workers runtime is ~200,000+. DNS-Knock achieves equivalent functionality for its scope at ~4% the codebase size by delegating infrastructure to Cloudflare.
+
+24. Development Timeline
+Week
+Phase
+Key Tasks
+Milestone
+1
+Phase 1
+DNS Worker: key validation, session write, blocklist, upstream forwarding, NXDOMAIN response, /health
+Working DoH resolver with key auth
+2
+Phase 1
+/verify endpoint, JWT sign/validate, R2 async logger, wrangler deploy, custom domain config
+Full DNS Worker deployed + SDK bridge ready
+3
+Phase 2
+Site Guard Worker: cookie validation, HMAC, KV session check, block page HTML, wrangler routes config
+Pattern A: reverse-proxy guard working
+4
+Phase 3
+SDK core: DNSKnock class, check(), JWT validation, sessionStorage cache, all 5 behavior modes
+SDK core working — npm publish beta
+5
+Phase 3
+React hook (useDNSKnock), server module (verifyDNSKnock), Rollup build config, type declarations, README
+SDK v1.0 published to npm
+6
+Phase 4
+Next.js scaffold, Cloudflare Pages deploy, auth middleware, design system, layout, Home page + stats API
+Dashboard shell live
+7
+Phase 4
+Key Manager (full CRUD + revoke), Site Manager, SDK Guide page with live code snippets
+Core dashboard ops working
+8
+Phase 4
+Blocklist Manager (CRUD + import from URL), Settings page, Analytics charts (6 components)
+Full dashboard complete
+9
+Phase 5
+iOS .mobileconfig generator, Windows PS1, macOS/Linux bash, Onboarding UI, QR code generation
+All platforms onboardable from dashboard
+10
+Phase 6
+Log viewer UI, CSV export, live tail, analytics charts wired to R2 data, alert config, uptime monitor
+Full observability live
+11
+Polish
+Integration tests, performance benchmarking (latency measurements for paper), README, architecture diagram, security review
+v1.0 release candidate
+12
+Publication
+SSRN preprint draft, latency data, prior art section, abstract, IEEE Access submission prep
+v1.0 shipped + paper submitted
+
+25. Cost Analysis
+25.1 Cloudflare Free Tier Projection
+Usage Level
+Devices
+Daily DNS Queries
+Workers Req/day
+KV Reads/day
+Monthly Cost
+Personal
+1–5
+~2,000
+~6,000
+~12,000
+$0
+Small team
+5–20
+~20,000
+~60,000
+~120,000
+$0
+Medium
+20–50
+~80,000
+~240,000
+~480,000
+$0–$5
+Large
+50–200
+~400,000
+~1.2M
+~2.4M
+$5–$15
+SDK only (no guard)
+Any
+~SDK calls only
+~10k/day/100 users
+~10k/day
+$0
+NOTE  Each DNS query uses ~3 Worker requests (query + session KV write + R2 log). SDK /verify calls add ~1 Worker request + 1 KV read per app load per user. Workers free limit is 100k requests/day total — Workers Paid ($5/month) removes this limit.
+
+25.2 Competitive Cost Comparison
+Solution
+10 Devices/month
+100 Devices/month
+Features Parity
+DNS-Knock (this project)
+$0
+$0–$5
+Full — DNS auth + app SDK + dashboard
+Cloudflare Access (Zero Trust)
+$0 (<50 users)
+$7×100=$700
+Network gate only — no app SDK
+AWS Route 53 Global Resolver
+~$10
+~$50
+DNS auth only — no app SDK
+NextDNS Teams
+$19.90 flat
+$19.90 flat
+DNS filtering only — no app SDK
+Palo Alto ADNSR
+~$30/mo
+~$300/mo
+Enterprise security DNS — no app SDK
+WireGuard VPN (self-hosted VPS)
+$5 (VPS)
+$5 (VPS)
+Network gate — requires agent on every device
+
+26. Risk Register
+Risk
+Probability
+Impact
+Mitigation
+Cloudflare Workers free tier exceeded
+Medium (if large scale)
+High
+$5/month Workers Paid removes limit. Monitor via dashboard stats.
+Device key leaked (stolen device)
+Medium
+High
+Instant revocation from dashboard. Add key rotation reminder in onboarding.
+/verify endpoint abused for reconnaissance
+Low
+Medium
+Rate limit /verify to 10 req/min per IP via KV counter.
+SDK disabled by browser extension
+Low
+Medium
+Use Next.js server-side middleware as secondary check.
+NAT sharing (multiple devices, one IP)
+Medium (home networks)
+Low
+Acceptable. Cookie is still per-device after first auth.
+Cloudflare API breaking changes
+Very Low
+High
+Pin wrangler version. Monitor changelog. Workers APIs are highly stable.
+npm package supply chain attack
+Low
+High
+Pin SDK version in apps. Use npm audit. Consider self-hosting SDK build.
+JWT secret compromise
+Very Low
+High
+Rotate TOKEN_SECRET via Settings page. All existing JWTs immediately invalid.
+iOS .mobileconfig delivery interception
+Low
+Medium
+Serve config file from HTTPS-only R2 signed URL. Link expires in 10 minutes.
+App bypassed via server-rendered content
+Medium
+Medium
+Use Next.js middleware (server-side) for full protection. Client-side SDK is a UX layer, not a hard security boundary.
+DoH blocked by enterprise firewall
+Low (port 443)
+High
+DoH runs on port 443 — same as HTTPS. Very rarely blocked.
+
+27. Research & Publication Strategy
+27.1 Contribution Summary
+Two Formal Contributions
+1. The DNS-Knock Pattern — a novel architecture bridging DNS resolution to HTTP-layer web access control via a session token (extends prior theoretical work by Verisign 2020, first implementation). 2. The DNS-Aware App SDK — an embeddable application-layer library giving web apps runtime awareness of their DNS environment. No prior art for either contribution in combination.
+
+27.2 Proposed Paper
+Title: DNS-Knock: A DNS-Resolver-Native Authentication Primitive for Web Applications — Architecture, Implementation, and Security Analysis
+
+27.3 Paper Structure
+Section
+Content
+~Pages
+Abstract
+Pattern overview, novelty claim, implementation summary, key results
+0.5
+Introduction
+The DNS-blind web app problem. Motivation. Contributions listed.
+1.5
+Background
+DoH/DoT overview, Zero Trust DNS, authenticated resolution (Verisign 2020), port knocking analogy
+2
+Related Work
+All prior art: Cloudflare Gateway, AWS Route 53 GR, Palo Alto ADNSR, patents, ACM 2012 paper
+2
+DNS-Knock Architecture
+Full two-pattern design (Site Guard + SDK), data flow, KV session bridge, /verify endpoint
+3
+Implementation
+Cloudflare Workers, KV schema, JWT design, SDK internals, build output
+2
+Security Analysis
+Full attack surface (table from §8.3), comparison with prior work, revocation gaps
+2
+Performance Evaluation
+Measured latency: DNS Worker p95, /verify p95, SDK init time, KV read latency. 1000-query test.
+2
+Cost Analysis
+Free tier capacity, comparison table with enterprise alternatives
+1
+Discussion
+Limitations (NAT, JS-disabled, cookie gap), future work
+1
+Conclusion
+Contributions restated, open source release, paper call-to-action
+0.5
+
+27.4 Target Publication Venues
+Venue
+Type
+Fit
+Review Time
+OA Cost
+Recommendation
+SSRN CSN
+Preprint
+Perfect — immediate
+N/A
+Free
+Publish day of v1.0 ship — PRIMARY
+Zenodo
+Preprint + DOI
+Perfect — code + paper bundle
+N/A
+Free
+Publish alongside SSRN with GitHub release
+IEEE Access
+Peer-reviewed OA
+High — applied systems + security
+~2 months
+~$1,950
+Strong target for peer-reviewed credit
+Computers & Security (Elsevier)
+Peer-reviewed
+High — applied security patterns
+~3 months
+Optional
+Strong alternative to IEEE Access
+JNCA (Elsevier)
+Peer-reviewed
+High — networking + apps
+~4 months
+Optional
+Good backup target
+USENIX Security
+Peer-reviewed conf
+Medium — needs deeper threat eval
+~8 months
+Free
+Stretch goal — higher bar
+Cloudflare Blog
+Engineering post
+Very High — exact platform fit
+1–2 weeks
+Free
+Secondary — engineering audience, high reach
+dev.to / Hashnode
+Technical blog
+High — developer audience
+Immediate
+Free
+Launch day post
+
+27.5 Evidence Required for Peer Review
+Working implementation: GitHub repo with full source code, Wrangler deploy scripts, npm package.
+Latency measurements: 1,000 DNS queries measured end-to-end. 1,000 /verify calls. SDK init times across 3 browsers. Present as tables and CDF plots.
+Security analysis table: all attack vectors with formal analysis (already drafted in §8.3 of this PRD).
+Prior art comparison: full table of 8+ existing systems with clear differentiation (already drafted in §4 of this PRD).
+
+28. Future Roadmap
+Version
+Feature
+Description
+Phase
+v1.1
+Per-site key restriction
+Restrict a device key to only specific protected sites — not all apps
+Post-launch
+v1.1
+Per-key rate limiting
+Block keys exceeding N queries/minute — anti-abuse for shared keys
+Post-launch
+v1.2
+SDK v2 — event streaming
+Real-time SDK events via SSE — allows app to update UI when auth state changes without refresh
+Q3 2026
+v1.2
+Durable Objects sessions
+Replace KV sessions with Durable Objects for stronger consistency and instant revocation
+Q3 2026
+v1.3
+SDK for mobile (React Native)
+Bring the SDK to React Native apps — DNS check via OS network info API
+Q4 2026
+v1.3
+Blocklist GitHub CI pipeline
+Auto-sync public blocklists (StevenBlack, uBlock) to KV via nightly GitHub Action
+Q3 2026
+v2.0
+mTLS device certificates
+Replace shared key with per-device X.509 certificate — zero-trust grade auth without a shared secret
+2027
+v2.0
+Multi-operator support
+Namespace isolation so multiple operators can run DNS-Knock from one Cloudflare account
+2027
+v2.1
+Geo-based key restrictions
+Restrict key usage to specific countries or regions via Cloudflare's cf.country header
+2027
+v2.2
+Threat intelligence pipeline
+Auto-block domains from public threat feeds via R2 + KV nightly update pipeline
+2027
+v3.0
+DNS-Knock SDK commercial tier
+Paid SDK with audit logs, SLA, advanced analytics, priority support — revenue model
+2027–28
+v3.0
+DNS-Knock SaaS
+Hosted DNS-Knock service — operator pays, gets subdomain, dashboard, and managed infra
+2028
+
+29. Open Questions & Decisions
+Question
+Options
+Recommended Default
+Revisit When
+SDK default fail mode?
+A) Fail-closed (unauthorized)  B) Fail-open (authorized)
+A — fail-closed for security
+If app availability complaints arise
+JWT TTL?
+A) 1 hour  B) 15 min  C) 8 hours
+A — 1 hour balances security + UX
+After measuring re-verify friction
+Session TTL?
+A) 60s  B) 30s  C) 120s
+A — 60s is the established sweet spot
+Never — 60s is well-calibrated
+Cookie TTL (Pattern A)?
+A) 24h  B) 8h  C) 1h
+A — 24h; use SDK for tighter control
+High-security deployments
+SDK npm scope?
+A) @vivid/dns-knock-sdk  B) @dnsknock/sdk  C) dns-knock
+B — cleaner, project-named scope
+Before npm publish
+Admin auth method?
+A) Cloudflare Access  B) Static bearer token  C) Both
+A — free, secure, no code needed
+Never
+Upstream DNS provider?
+A) 1.1.1.1  B) 8.8.8.8  C) Quad9 (9.9.9.9)
+C — Quad9: privacy-focused, no logging
+If latency issues arise
+Log retention?
+A) 30 days  B) 90 days  C) Forever
+A — 30 days, R2 lifecycle policy
+If operator needs audit trail
+CORS on /verify — restrict origins?
+A) Allow all origins (*)  B) Allowlist per-site origins
+A for simplicity; B for production
+After v1.0 ships
+Client-side JWT secret?
+A) No client-side HMAC  B) Expose public key for validation
+A — rely on server-side validate in Next.js
+If pure SPA security needed
+
+
+
+
+End of DNS-Knock PRD v2.0
+N. Dheelep Sai Gupthaa (Vivid)  ·  May 2026  ·  Confidential

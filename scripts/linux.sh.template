@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# DNS-Knock Device Onboarding — Linux (systemd-resolved)
+# Supports: Ubuntu 20.04+, Debian 11+, Fedora 35+
+#
+# Device Key: {{DEVICE_KEY_MASKED}}
+# Label:      {{DEVICE_LABEL}}
+# Generated:  {{GENERATED_AT}}
+#
+# Usage: sudo bash linux.sh [--undo]
+
+set -euo pipefail
+
+DOH_URL="{{DOH_URL}}"
+DEVICE_LABEL="{{DEVICE_LABEL}}"
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'; NC='\033[0m'
+
+step()  { echo -e "${CYAN}  ➤ $1${NC}"; }
+ok()    { echo -e "${GREEN}  ✓ $1${NC}"; }
+err()   { echo -e "${RED}  ✗ $1${NC}"; }
+
+if [[ "$EUID" -ne 0 ]]; then
+    err "This script must be run as root (sudo bash linux.sh)"
+    exit 1
+fi
+
+RESOLVED_CONF="/etc/systemd/resolved.conf"
+BACKUP_CONF="/etc/systemd/resolved.conf.dns-knock-backup"
+
+echo ""
+echo "DNS-Knock Device Onboarding — Linux"
+echo "Device: $DEVICE_LABEL"
+echo ""
+
+if [[ "${1:-}" == "--undo" ]]; then
+    step "Restoring original resolved.conf..."
+    if [[ -f "$BACKUP_CONF" ]]; then
+        cp "$BACKUP_CONF" "$RESOLVED_CONF"
+        systemctl restart systemd-resolved
+        ok "Restored from backup"
+    else
+        err "No backup found at $BACKUP_CONF"
+    fi
+    exit 0
+fi
+
+# ── Backup existing config ────────────────────────────────────────────────────
+step "Backing up $RESOLVED_CONF..."
+cp "$RESOLVED_CONF" "$BACKUP_CONF"
+ok "Backup saved to $BACKUP_CONF"
+
+# ── Check systemd-resolved is running ─────────────────────────────────────────
+step "Checking systemd-resolved..."
+if ! systemctl is-active --quiet systemd-resolved; then
+    step "Starting systemd-resolved..."
+    systemctl enable --now systemd-resolved
+fi
+ok "systemd-resolved is active"
+
+# ── Write new resolved.conf ───────────────────────────────────────────────────
+step "Configuring DNS over HTTPS..."
+
+# Extract hostname from DOH_URL for DNS stub
+DOH_HOST=$(echo "$DOH_URL" | sed 's|https://||' | cut -d'/' -f1)
+
+cat > "$RESOLVED_CONF" << EOF
+[Resolve]
+# DNS-Knock authorized resolver
+# Device: $DEVICE_LABEL
+# Configured: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+DNS=1.1.1.1#$DOH_HOST
+FallbackDNS=8.8.8.8
+DNSOverTLS=opportunistic
+DNSSEC=allow-downgrade
+Cache=yes
+EOF
+
+ok "Wrote $RESOLVED_CONF"
+
+# Note: systemd-resolved supports DoT (DNS over TLS) but not DoH natively.
+# For full DoH, the recommended approach is to use a local DoH proxy.
+# The above config uses DoT to the same resolver host for maximum compatibility.
+
+step "Restarting systemd-resolved..."
+systemctl restart systemd-resolved
+ok "systemd-resolved restarted"
+
+step "Testing DNS resolution..."
+sleep 1
+if resolvectl query dns.google > /dev/null 2>&1; then
+    ok "DNS resolution working"
+else
+    err "Resolution test failed — check network connectivity"
+fi
+
+echo ""
+echo -e "${GREEN}Setup complete.${NC}"
+echo "Device: $DEVICE_LABEL"
+echo ""
+echo "DoH URL (for reference): $DOH_URL"
+echo "Undo: sudo bash linux.sh --undo"
+echo ""

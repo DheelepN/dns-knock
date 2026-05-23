@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+/dashboard/node_modules/
+/sdk/node_modules/
+/workers/dns-resolver/node_modules/
+/workers/site-guard/node_modules/
+
+# Next.js Build Outputs
+/dashboard/.next/
+/dashboard/out/
+
+# Rollup & TypeScript Build Outputs
+/sdk/dist/
+/workers/dns-resolver/dist/
+/dashboard/.open-next/
+
+# Environment Secrets
+.env
+.env.local
+.dev.vars
+
+# Local configuration files
+.wrangler/
+.eslintcache
+
+# Logs & temp files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vercel
+
+# Operating System files
+.DS_Store
+Thumbs.db

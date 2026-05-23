@@ -1,0 +1,16 @@
+name = "dns-knock-site-guard"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+
+# Secrets (set via: wrangler secret put COOKIE_SECRET)
+# COOKIE_SECRET
+
+[[kv_namespaces]]
+binding = "DNS_KV"
+id = "5605319a2b694e1aae33f88120543915"   # Same namespace as dns-resolver
+preview_id = "15c2365faa334c6eb8ba978030fca52f"
+
+# Worker Route — attach to protected domain
+# [[routes]]
+# pattern = "myapp.yourdomain.com/*"
+# zone_name = "yourdomain.com"
