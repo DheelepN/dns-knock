@@ -16,6 +16,7 @@
 import { handleVerify } from './verify';
 import { isBlocked, buildNXDOMAIN, extractQNAME } from './blocklist';
 import { appendLog } from './logger';
+import { handleAPI } from './api';
 
 export interface Env {
   DNS_KV: KVNamespace;
@@ -61,6 +62,11 @@ export default {
     // ── /dns-query ───────────────────────────────────────────────────────
     if (path === '/dns-query') {
       return handleDNSQuery(request, env, ctx, url);
+    }
+
+    // ── /api/* ───────────────────────────────────────────────────────────
+    if (path.startsWith('/api/')) {
+      return handleAPI(request, env, ctx, url);
     }
 
     return new Response('Not Found', { status: 404 });
