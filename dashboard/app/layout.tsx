@@ -11,6 +11,23 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                var orgFetch = window.fetch;
+                window.fetch = function(url, init) {
+                  if (typeof url === 'string' && url.startsWith('/api/')) {
+                    url = 'https://dns-knock-resolver.dheelepn.workers.dev' + url;
+                  }
+                  return orgFetch(url, init);
+                };
+              })();
+            `,
+          }}
+        />
+      </head>
       <body>
         <Sidebar />
         <div className="main-content">
